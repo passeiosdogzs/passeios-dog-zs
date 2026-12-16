@@ -494,42 +494,29 @@
         }
 
         /* ---------- envio automático para a equipe, em segundo plano ----------
-           Uma única tentativa por agendamento (sem retry, para não duplicar o
-           e-mail), com espera generosa pela resposta antes de declarar falha.
-           Sucesso é reconhecido de forma robusta: success true (boolean ou
-           string) ou HTTP 2xx com mensagem de sucesso / sem insucesso
-           explícito. Só é falha: erro de rede, HTTP de erro, insucesso
-           explícito no corpo ou estouro do tempo de espera. */
+           Formulário clássico do FormSubmit (sem /ajax): uma única tentativa
+           por agendamento, sem retry para não duplicar o e-mail, via fetch
+           POST com FormData (multipart) em mode "no-cors". A resposta é
+           opaca e não pode ser lida, então sucesso = a requisição completou
+           sem erro de rede dentro do limite de espera; falha = rejeição de
+           rede ou estouro do tempo (abort), e só então a tela mostra o aviso
+           honesto com o caminho do WhatsApp. */
         var SEND_TIMEOUT_MS = 25000;
-        function isSendSuccess(res, bodyText){
-          if(!res || res.status < 200 || res.status >= 300) return false;
-          var data = null;
-          try{ data = JSON.parse(bodyText); }catch(e){ data = null; }
-          if(data && typeof data === "object" && "success" in data){
-            if(data.success === true || String(data.success).toLowerCase() === "true") return true;
-            if(data.success === false || String(data.success).toLowerCase() === "false") return false;
-          }
-          var message = data && data.message ? String(data.message) : String(bodyText || "");
-          if(/success|successfully|submitted|enviado com sucesso/i.test(message)) return true;
-          if(/error|failed|failure|invalid|not activated|activation required/i.test(message)) return false;
-          /* HTTP 2xx sem insucesso explícito: o pedido saiu, não declarar falha falsa. */
-          return true;
-        }
         function sendBooking(payload){
+          var formData = new FormData();
+          Object.keys(payload).forEach(function(key){
+            formData.append(key, String(payload[key]));
+          });
           var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
           var timer = controller ? setTimeout(function(){ controller.abort(); }, SEND_TIMEOUT_MS) : null;
           var options = {
             method: "POST",
-            headers: { "Content-Type": "application/json", "Accept": "application/json" },
-            body: JSON.stringify(payload)
+            mode: "no-cors",
+            body: formData
           };
           if(controller) options.signal = controller.signal;
-          return fetch("https://formsubmit.co/ajax/passeiosdogzsrj@gmail.com", options)
-            .then(function(res){
-              return res.text().catch(function(){ return ""; }).then(function(bodyText){
-                return isSendSuccess(res, bodyText);
-              });
-            })
+          return fetch("https://formsubmit.co/passeiosdogzsrj@gmail.com", options)
+            .then(function(){ return true; })
             .catch(function(){ return false; })
             .then(function(sent){
               if(timer) clearTimeout(timer);
