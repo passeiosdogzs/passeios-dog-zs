@@ -282,10 +282,10 @@
       <section id="confirmacao" aria-labelledby="confirmacao-t">
         <div class="big-check" aria-hidden="true">✓</div>
         <h2 id="confirmacao-t" tabindex="-1">Pedido enviado!</h2>
-        <p class="lead" id="confirmacao-lead">A equipe recebeu seu pedido e confirma a disponibilidade pelo seu WhatsApp. Guarde este resumo:</p>
+        <p class="lead" id="confirmacao-lead">Seu pedido foi enviado para a equipe. A confirmação de disponibilidade chega pelo seu WhatsApp. Guarde este resumo:</p>
         <div class="receipt"><dl id="receipt"></dl></div>
         <div class="confirm-actions">
-          <a class="btn btn-teal" id="whats-confirm" href="#" target="_blank" rel="noopener">Confirmar também no WhatsApp</a>
+          <a class="btn btn-teal" id="whats-confirm" href="#" target="_blank" rel="noopener">Confirmar também no WhatsApp (opcional)</a>
           <button type="button" class="btn btn-ghost" id="book-again">Agendar outro passeio</button>
         </div>
       </section>
@@ -493,26 +493,54 @@
           return dates;
         }
 
-        /* ---------- envio automático para a equipe, em segundo plano ---------- */
+        /* ---------- envio automático para a equipe, em segundo plano ----------
+           Uma única tentativa por agendamento (sem retry, para não duplicar o
+           e-mail), com espera generosa pela resposta antes de declarar falha.
+           Sucesso é reconhecido de forma robusta: success true (boolean ou
+           string) ou HTTP 2xx com mensagem de sucesso / sem insucesso
+           explícito. Só é falha: erro de rede, HTTP de erro, insucesso
+           explícito no corpo ou estouro do tempo de espera. */
+        var SEND_TIMEOUT_MS = 25000;
+        function isSendSuccess(res, bodyText){
+          if(!res || res.status < 200 || res.status >= 300) return false;
+          var data = null;
+          try{ data = JSON.parse(bodyText); }catch(e){ data = null; }
+          if(data && typeof data === "object" && "success" in data){
+            if(data.success === true || String(data.success).toLowerCase() === "true") return true;
+            if(data.success === false || String(data.success).toLowerCase() === "false") return false;
+          }
+          var message = data && data.message ? String(data.message) : String(bodyText || "");
+          if(/success|successfully|submitted|enviado com sucesso/i.test(message)) return true;
+          if(/error|failed|failure|invalid|not activated|activation required/i.test(message)) return false;
+          /* HTTP 2xx sem insucesso explícito: o pedido saiu, não declarar falha falsa. */
+          return true;
+        }
         function sendBooking(payload){
-          var sendOnce = function(){
-            return fetch("https://formsubmit.co/ajax/passeiosdogzsrj@gmail.com", {
-              method: "POST",
-              headers: { "Content-Type": "application/json", "Accept": "application/json" },
-              body: JSON.stringify(payload)
-            }).then(function(res){ return res.json().catch(function(){ return null; }); })
-              .then(function(data){
-                if(!data || String(data.success) !== "true") throw new Error("envio nao confirmado");
-                return true;
-              });
+          var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+          var timer = controller ? setTimeout(function(){ controller.abort(); }, SEND_TIMEOUT_MS) : null;
+          var options = {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify(payload)
           };
-          var attempt = sendOnce().catch(function(){ return sendOnce(); });
-          var timeout = new Promise(function(resolve){ setTimeout(function(){ resolve(false); }, 6000); });
-          return Promise.race([attempt.then(function(){ return true; }, function(){ return false; }), timeout]);
+          if(controller) options.signal = controller.signal;
+          return fetch("https://formsubmit.co/ajax/passeiosdogzsrj@gmail.com", options)
+            .then(function(res){
+              return res.text().catch(function(){ return ""; }).then(function(bodyText){
+                return isSendSuccess(res, bodyText);
+              });
+            })
+            .catch(function(){ return false; })
+            .then(function(sent){
+              if(timer) clearTimeout(timer);
+              return sent;
+            });
         }
 
+        var sending = false;
         $("booking-form").addEventListener("submit", function(e){
           e.preventDefault();
+          if(sending) return;
           var bad = validate();
           if(bad){
             var el = $(bad);
@@ -534,6 +562,7 @@
           var fee = perWalk / 2;
           saveData(data);
 
+          sending = true;
           var btn = $("submit-btn");
           btn.disabled = true;
           btn.textContent = "Enviando seu pedido...";
@@ -561,6 +590,7 @@
           };
 
           sendBooking(payload).then(function(sent){
+            sending = false;
             showConfirmation({ plan: plan, type: type, date: date, time: time, dates: dates,
               data: data, notes: notes, perWalk: perWalk, fee: fee, sent: sent });
             btn.disabled = false;
@@ -570,9 +600,13 @@
 
         function showConfirmation(b){
           $("confirmacao-t").textContent = b.sent ? "Pedido enviado!" : "Seu pedido está pronto!";
+          document.querySelector("#confirmacao .big-check").textContent = b.sent ? "✓" : "!";
           $("confirmacao-lead").textContent = b.sent
-            ? "A equipe recebeu seu pedido e confirma a disponibilidade pelo seu WhatsApp. Guarde este resumo:"
-            : "Não conseguimos enviar automaticamente agora. Toque no botão do WhatsApp abaixo para mandar o pedido direto para a equipe:";
+            ? "Seu pedido foi enviado para a equipe. A confirmação de disponibilidade chega pelo seu WhatsApp. Guarde este resumo:"
+            : "Não conseguimos confirmar o envio automático agora. Toque no botão do WhatsApp abaixo para mandar o pedido direto para a equipe:";
+          $("whats-confirm").textContent = b.sent
+            ? "Confirmar também no WhatsApp (opcional)"
+            : "Enviar pedido pelo WhatsApp";
           var rows = [
             ["Passeio", b.plan.tag + ": " + b.plan.what + ", " + b.type.toLowerCase() + (b.type === "Grupo" ? " (até 3 cães)" : "")],
             ["Primeiro dia", dateLabel(b.date) + " às " + b.time + " (horário desejado)"]
