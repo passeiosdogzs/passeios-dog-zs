@@ -511,29 +511,27 @@
         }
 
         /* ---------- envio automático para a equipe, em segundo plano ----------
-           Formulário clássico do FormSubmit (sem /ajax): uma única tentativa
-           por agendamento, sem retry para não duplicar o e-mail, via fetch
-           POST com FormData (multipart) em mode "no-cors". A resposta é
-           opaca e não pode ser lida, então sucesso = a requisição completou
-           sem erro de rede dentro do limite de espera; falha = rejeição de
-           rede ou estouro do tempo (abort), e só então a tela mostra o aviso
-           honesto com o caminho do WhatsApp. */
-        var SEND_TIMEOUT_MS = 25000;
+           Endpoint AJAX do FormSubmit: uma única tentativa por agendamento,
+           sem retry para não duplicar o e-mail. Sucesso só com evidência
+           real de entrega: resposta JSON com success "true". O FormSubmit
+           pode demorar dezenas de segundos para responder (medido: 48s em
+           25/12/2026, com e-mail entregue), por isso o limite de espera é
+           longo e a tela mostra "Enviando seu pedido…" enquanto aguarda.
+           Falha = resposta sem sucesso, erro de rede ou estouro do tempo;
+           só então a tela mostra o aviso honesto com o WhatsApp. */
+        var SEND_TIMEOUT_MS = 90000;
         function sendBooking(payload){
-          var formData = new FormData();
-          Object.keys(payload).forEach(function(key){
-            formData.append(key, String(payload[key]));
-          });
           var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
           var timer = controller ? setTimeout(function(){ controller.abort(); }, SEND_TIMEOUT_MS) : null;
           var options = {
             method: "POST",
-            mode: "no-cors",
-            body: formData
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify(payload)
           };
           if(controller) options.signal = controller.signal;
-          return fetch("https://formsubmit.co/passeiosdogzsrj@gmail.com", options)
-            .then(function(){ return true; })
+          return fetch("https://formsubmit.co/ajax/passeiosdogzsrj@gmail.com", options)
+            .then(function(res){ return res.json().catch(function(){ return null; }); })
+            .then(function(data){ return !!data && String(data.success) === "true"; })
             .catch(function(){ return false; })
             .then(function(sent){
               if(timer) clearTimeout(timer);
@@ -593,21 +591,29 @@
             Status: "novo pelo site, aguardando confirmação de disponibilidade"
           };
 
+          var booking = { plan: plan, type: type, date: date, time: time, dates: dates,
+            data: data, notes: notes, perWalk: perWalk, fee: fee, sent: null };
+          showConfirmation(booking);
           sendBooking(payload).then(function(sent){
             sending = false;
-            showConfirmation({ plan: plan, type: type, date: date, time: time, dates: dates,
-              data: data, notes: notes, perWalk: perWalk, fee: fee, sent: sent });
+            booking.sent = sent;
+            showConfirmation(booking);
             btn.disabled = false;
             updateBar();
           });
         });
 
         function showConfirmation(b){
-          $("confirmacao-t").textContent = b.sent ? "Pedido enviado!" : "Seu pedido está pronto!";
-          document.querySelector("#confirmacao .big-check").textContent = b.sent ? "✓" : "!";
-          $("confirmacao-lead").textContent = b.sent
-            ? "Seu pedido foi enviado para a equipe. A confirmação de disponibilidade chega pelo seu WhatsApp. Guarde este resumo:"
-            : "Não conseguimos confirmar o envio automático agora. Toque no botão do WhatsApp abaixo para mandar o pedido direto para a equipe:";
+          var pending = b.sent === null;
+          $("confirmacao-t").textContent = pending ? "Enviando seu pedido…" : (b.sent ? "Pedido enviado!" : "Seu pedido está pronto!");
+          document.querySelector("#confirmacao .big-check").textContent = pending ? "…" : (b.sent ? "✓" : "!");
+          $("confirmacao-lead").textContent = pending
+            ? "Estamos enviando seu pedido para a equipe. Isso pode levar alguns segundos, não feche esta tela:"
+            : (b.sent
+              ? "Seu pedido foi enviado para a equipe. A confirmação de disponibilidade chega pelo seu WhatsApp. Guarde este resumo:"
+              : "Não conseguimos confirmar o envio automático agora. Toque no botão do WhatsApp abaixo para mandar o pedido direto para a equipe:");
+          $("whats-confirm").style.display = pending ? "none" : "";
+          $("book-again").style.display = pending ? "none" : "";
           $("whats-confirm").textContent = b.sent
             ? "Confirmar também no WhatsApp (opcional)"
             : "Enviar pedido pelo WhatsApp";
